@@ -29,13 +29,54 @@ enum TranscriptionWorker {
 final class Transcription {
     private var process: Process?
 
+    private var cancelled = false
+    private let makeProcess: () -> Process
+
+    init(makeProcess: @escaping () -> Process = TranscriptionWorker.process) {
+        self.makeProcess = makeProcess
+    }
+
     func cancel() {
+        cancelled = true
         if let process, process.isRunning { process.terminate() }
     }
 
-    func run(folder: URL, mode: TranscriptionMode, resource: String, key: String, status: (String) -> Void) async throws {
+    func run(folder: URL, mode: TranscriptionMode, resource: String?, key: String,
+             fallback: (String) -> Void, status: (String) -> Void) async throws -> TranscriptionMode {
+        cancelled = false
+        func checkCancellation() throws {
+            if cancelled || Task.isCancelled { throw CancellationError() }
+        }
+        try checkCancellation()
+        if mode == .azure {
+            if let resource, !key.isEmpty {
+                do {
+                    try await runWorker(folder: folder, mode: .azure, resource: resource, key: key, status: status)
+                    try checkCancellation()
+                    return .azure
+                } catch {
+                    try checkCancellation()
+                    fallback("Azure Speech kunne ikke fuldføre transskriptionen. " + error.localizedDescription)
+                }
+            } else {
+                fallback("Azure Speech mangler ressourcenavn eller API-nøgle.")
+            }
+        }
+        status("Klargør Parakeet Ultra og Nemotron 3 på denne Mac …")
+        do {
+            try await runWorker(folder: folder, mode: .local, resource: "", key: "", status: status)
+        } catch {
+            try checkCancellation()
+            throw error
+        }
+        try checkCancellation()
+        return .local
+    }
+
+    private func runWorker(folder: URL, mode: TranscriptionMode, resource: String, key: String,
+                           status: (String) -> Void) async throws {
         let files = FileManager.default
-        let child = TranscriptionWorker.process()
+        let child = makeProcess()
         let scratch = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let secret = Pipe()
         if mode == .azure {

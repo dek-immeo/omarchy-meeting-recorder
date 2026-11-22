@@ -13,8 +13,67 @@ enum PermissionTests {
     }
 
     @MainActor
+    static func testBatchRouting() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helper = folder.appendingPathComponent("worker")
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--azure" ]; then
+          cat >/dev/null
+          case "$4" in
+            unavailable) exit 1 ;;
+            slow) echo "Transskriberer · Azure"; exec sleep 60 ;;
+          esac
+        fi
+        """
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        var attempts = 0
+        var notices = 0
+        let transcriber = Transcription {
+            attempts += 1
+            let child = Process()
+            child.executableURL = helper
+            return child
+        }
+        func run(_ mode: TranscriptionMode, _ resource: String?, _ key: String = "test-key") async throws -> TranscriptionMode {
+            attempts = 0
+            notices = 0
+            return try await transcriber.run(folder: folder, mode: mode, resource: resource, key: key,
+                                             fallback: { _ in notices += 1 },
+                                             status: { if $0 == "Transskriberer · Azure" { transcriber.cancel() } })
+        }
+        var result = try await run(.azure, "available")
+        precondition(result == .azure && attempts == 1 && notices == 0)
+        result = try await run(.azure, "unavailable")
+        precondition(result == .local && attempts == 2 && notices == 1)
+        for (resource, key) in [(nil as String?, "test-key"), ("available", "")] {
+            result = try await run(.azure, resource, key)
+            precondition(result == .local && attempts == 1 && notices == 1)
+        }
+        result = try await run(.local, "available")
+        precondition(result == .local && attempts == 1 && notices == 0)
+        do {
+            _ = try await run(.azure, "slow")
+            preconditionFailure("Cancellation fell through to another worker")
+        } catch is CancellationError {
+            precondition(attempts == 1 && notices == 0)
+        }
+    }
+
+    @MainActor
     static func main() async throws {
+        try await testBatchRouting()
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: "postMeetingMode")
+        defer { defaults.set(saved, forKey: "postMeetingMode") }
+        defaults.removeObject(forKey: "postMeetingMode")
         let settings = Recorder()
+        precondition(settings.mode == .azure && settings.liveProvider == .local)
+        settings.mode = .local
+        precondition(Recorder().mode == .local)
         settings.liveEnabled = true
         settings.speechEndpoint = "https://example.cognitiveservices.azure.com/"
         settings.speechLanguage = "da-DK"
@@ -23,10 +82,9 @@ enum PermissionTests {
                 settings.liveProvider = live
                 settings.mode = final
                 settings.azureKey = ""
-                precondition(settings.configured == (final == .local))
-                precondition(settings.recordingConfigured == (live == .local && final == .local))
+                precondition(settings.recordingConfigured == (live == .local))
                 settings.azureKey = "test-key"
-                precondition(settings.configured && settings.recordingConfigured)
+                precondition(settings.recordingConfigured)
                 precondition(settings.usesAzureLive == (live == .azure))
             }
         }
@@ -35,15 +93,15 @@ enum PermissionTests {
         precondition(settings.liveSettings?.endpoint.hasPrefix("wss://example.cognitiveservices.azure.com/stt/") == true)
         settings.speechEndpoint = "https://westeurope.api.cognitive.microsoft.com/"
         settings.regionalResource = ""
-        precondition(settings.liveSettings != nil && !settings.configured)
+        precondition(settings.liveSettings != nil && settings.batchResource == nil && settings.recordingConfigured)
         settings.regionalResource = "example"
         precondition(settings.batchResource == "example" && settings.recordingConfigured)
         settings.speechLanguage = "invalid"
-        precondition(!settings.recordingConfigured && settings.configured)
+        precondition(!settings.recordingConfigured && settings.batchResource != nil)
         settings.liveEnabled = false
         precondition(settings.recordingConfigured)
         settings.speechEndpoint = "https://example.org/"
-        precondition(!settings.configured && settings.liveSettings == nil)
+        precondition(settings.batchResource == nil && settings.liveSettings == nil && settings.recordingConfigured)
 
         var missing: CapturePermission? = .microphone
         var requested: [CapturePermission] = []

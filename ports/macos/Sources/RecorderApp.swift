@@ -23,7 +23,10 @@ final class Recorder: ObservableObject {
         meters[track] = samples
     }
     @Published private(set) var transcriptionStatus = ""
-    @Published var mode = TranscriptionMode.local
+    @Published var mode = UserDefaults.standard.string(forKey: "postMeetingMode")
+        .flatMap(TranscriptionMode.init(rawValue:)) ?? .azure {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "postMeetingMode") }
+    }
     @Published var regionalResource = UserDefaults.standard.string(forKey: "azureSpeechResource") ?? ""
     @Published var azureKey = ""
     @Published private(set) var transcriptFile: URL?
@@ -31,9 +34,6 @@ final class Recorder: ObservableObject {
     var batchResource: String? {
         guard let address = speechAddress else { return nil }
         return address.resource ?? AzureSpeechAddress.resourceName(regionalResource)
-    }
-    var configured: Bool {
-        mode == .local || (batchResource != nil && !azureKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     let live = LiveTranscript()
     @Published private(set) var activeFolder: URL?
@@ -46,7 +46,7 @@ final class Recorder: ObservableObject {
     var liveSettings: AzureLiveSettings? {
         AzureLiveSettings(endpoint: speechEndpoint, key: azureKey, language: speechLanguage)
     }
-    var recordingConfigured: Bool { configured && (!usesAzureLive || liveSettings != nil) }
+    var recordingConfigured: Bool { !usesAzureLive || liveSettings != nil }
     @Published var liveEnabled = UserDefaults.standard.object(forKey: "liveTranscriptEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(liveEnabled, forKey: "liveTranscriptEnabled") }
     }
@@ -192,16 +192,22 @@ final class Recorder: ObservableObject {
             UserDefaults.standard.set(resource, forKey: "azureSpeechResource")
         }
         do {
-            try await transcriber.run(folder: folder, mode: mode, resource: batchResource ?? "", key: azureKey.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                self.transcriptionStatus = $0
-            }
-            transcriptFile = folder.appendingPathComponent(mode.filename)
-        } catch { message = [recordingNotice, error.localizedDescription].compactMap { $0 }.joined(separator: "\n") }
+            let used = try await transcriber.run(folder: folder, mode: mode, resource: batchResource,
+                                                  key: azureKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                  fallback: { reason in
+                self.message = [recordingNotice, reason + " Skifter til lokal transskription."].compactMap { $0 }.joined(separator: "\n")
+            }, status: { self.transcriptionStatus = $0 })
+            transcriptFile = folder.appendingPathComponent(used.filename)
+        } catch is CancellationError {
+            message = [recordingNotice, "Transskriptionen blev annulleret."].compactMap { $0 }.joined(separator: "\n")
+        } catch {
+            message = [message, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
+        }
         phase = .ready
     }
 
     func importAudio() {
-        guard phase == .ready, configured else { return }
+        guard phase == .ready else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.prompt = "Importer"
@@ -380,7 +386,6 @@ struct RecorderView: View {
                 Button { openMeeting() } label: { Label("Åbn møde…", systemImage: "folder") }
                 Spacer()
                 Button { recorder.importAudio() } label: { Label("Importer lyd…", systemImage: "waveform.badge.plus") }
-                    .disabled(!recorder.configured)
             }.buttonStyle(.borderless).padding(.horizontal, 6)
         }
         if let issue = recorder.permissionIssue { permissionPanel(issue) }
@@ -480,9 +485,12 @@ struct RecorderView: View {
                 Picker("Efter mødet", selection: $recorder.mode) {
                     ForEach(TranscriptionMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
                 }.pickerStyle(.segmented)
+                if recorder.mode == .azure {
+                    Text("Efter mødet bruger appen MAI-Transcribe-2. Hvis Azure mangler opsætning eller fejler, overtager Parakeet Ultra og Nemotron 3 på denne Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if recorder.usesAzureLive || recorder.mode == .azure { azureSettings }
                 Button("Transskriber tidligere optagelse…") { recorder.selectRecording() }
-                    .disabled(!recorder.configured)
             }
         }.padding(16).recorderCard(palette)
     }
