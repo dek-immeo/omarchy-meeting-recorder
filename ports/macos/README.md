@@ -1,9 +1,9 @@
 # Meeting Recorder til Mac
 
-Testversion 0.4.1 til Apple Silicon med macOS 13 eller nyere. Appen optager den valgte standardmikrofon og Mac’ens afspillede lyd som to lokale WAV-filer. Efter stop bruger appen som standard MAI-Transcribe-2 med lokal reserve og gemmer udskriften med tidskoder og talernumre i mødemappen.
+Testversion 0.4.1 til Apple Silicon med macOS 13 eller nyere. Appen optager den valgte mikrofon og Mac’ens afspillede lyd som to lokale WAV-filer. Efter stop bruger appen som standard MAI-Transcribe-2 med lokal reserve og gemmer udskriften med tidskoder og talernumre i mødemappen.
 
 1. Afslut en tidligere version med **⌘Q**. Åbn diskbilledet, træk **Meeting Recorder** over på **Applications (Programmer)**, og vælg **Erstat**, hvis Finder spørger. Åbn derefter **Programmer → Meeting Recorder**.
-2. Vælg **Start optagelse**. Giv adgang til mikrofonen og til **Skærm- og systemlydoptagelse** i macOS. Tryk **Start optagelse** igen efter godkendelsen. Hvis macOS beder om genstart af appen, så afslut den med **⌘Q** og åbn samme kopi igen.
+2. Vælg mikrofon ved at klikke på mikrofonikonet eller mikrofonens navn lige under **Klar til optagelse**. Behold **Systemets standardmikrofon** for at bruge Mac’ens aktuelle lydindgang, eller vælg en bestemt mikrofon. Appen husker dit valg. Vælg derefter **Start optagelse**. Giv adgang til mikrofonen og til **Skærm- og systemlydoptagelse** i macOS. Tryk **Start optagelse** igen efter godkendelsen. Hvis macOS beder om genstart af appen, så afslut den med **⌘Q** og åbn samme kopi igen.
 3. Brug gerne et headset til første prøve. Tal i mikrofonen, og afspil lyd i en anden app. De to målere viser, hvilken kilde der leverer signal.
 4. Med **Pause** og **Genoptag** kan du udelade en del af samtalen fra begge spor. Vælg **Stop optagelse → Vis seneste optagelse**. Afspil `Mikrofon.wav` og `Systemlyd.wav` hver for sig. Optagelser ligger under `~/Music/Meeting Recorder/` i en mappe pr. optagelse.
 

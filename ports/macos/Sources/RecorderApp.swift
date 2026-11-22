@@ -11,14 +11,18 @@ final class Recorder: ObservableObject {
     @Published private(set) var started: Date?
     @Published private(set) var lastFolder: URL?
     @Published private(set) var message: String?
-    struct Reading { let level: Float; let date: Date }
+    struct Reading {
+        static let historySeconds = 5.0
+        let level: Float
+        let date: Date
+    }
     @Published private(set) var meters: [Track: [Reading]] = [:]
 
     private func receive(_ peak: Float, from track: Track) {
         guard phase == .starting || phase == .recording else { return }
         var samples = meters[track] ?? []
         let now = Date()
-        samples.removeAll { now.timeIntervalSince($0.date) >= Meter.historySeconds }
+        samples.removeAll { now.timeIntervalSince($0.date) >= Reading.historySeconds }
         samples.append(Reading(level: peak, date: now))
         meters[track] = samples
     }
@@ -71,7 +75,7 @@ final class Recorder: ObservableObject {
     private var stopRequested = false
     private var pausedFrames: [Int64] = [0, 0]
 
-    func start() {
+    func start(microphoneUID: String? = nil) {
         guard phase == .ready, recordingConfigured else { return }
         previewFolder = nil
         phase = .checking
@@ -99,7 +103,7 @@ final class Recorder: ObservableObject {
                 activeFolder = folder
                 capture = session
                 started = Date()
-                try await session.start(display: display)
+                try await session.start(display: display, microphoneUID: microphoneUID)
                 phase = .recording
                 if stopRequested {
                     await finish()
@@ -270,20 +274,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-struct Meter: View {
-    static let historySeconds = 5.0
-    let title: String
-    let icon: String
+struct Meter<Heading: View>: View {
     let samples: [Recorder.Reading]
     let date: Date
     let tint: Color
+    @ViewBuilder let heading: () -> Heading
 
     var body: some View {
         let latest = samples.last.flatMap { date.timeIntervalSince($0.date) < 0.5 ? $0.level : nil } ?? 0
         let level = latest > 0.001 ? String(format: "%.0f dB", 20 * log10(latest)) : "— dB"
         VStack(spacing: 7) {
             HStack {
-                Label(title, systemImage: icon).font(.headline)
+                heading().font(.headline)
                 Spacer()
                 Text(level).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
@@ -293,8 +295,8 @@ struct Meter: View {
                 var peaks = [Float](repeating: 0, count: count)
                 for sample in samples {
                     let age = date.timeIntervalSince(sample.date)
-                    guard age >= 0, age < Self.historySeconds else { continue }
-                    let index = count - 1 - Int(age / Self.historySeconds * Double(count))
+                    guard age >= 0, age < Recorder.Reading.historySeconds else { continue }
+                    let index = count - 1 - Int(age / Recorder.Reading.historySeconds * Double(count))
                     peaks[index] = max(peaks[index], sample.level)
                 }
                 for (index, peak) in peaks.enumerated() {
@@ -308,7 +310,7 @@ struct Meter: View {
             .frame(height: 35)
             .accessibilityHidden(true)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -317,6 +319,8 @@ struct RecorderView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
     @State private var settingsOpen = false
+    @StateObject private var microphones = MicrophoneList()
+    @AppStorage("microphoneUID") private var microphoneUID = ""
     @State private var metersOpen = false
     private var palette: RecorderPalette { RecorderPalette(scheme) }
     private var capturing: Bool { recorder.phase == .recording || recorder.phase == .paused }
@@ -434,12 +438,42 @@ struct RecorderView: View {
             TimelineView(.animation(minimumInterval: 0.1, paused: recorder.phase != .recording)) { time in
                 let date = recorder.pausedAt ?? time.date
                 VStack(spacing: 13) {
-                    Meter(title: "Mikrofon", icon: "mic.fill", samples: recorder.meters[.microphone] ?? [], date: date, tint: palette.mic)
+                    Meter(samples: recorder.meters[.microphone] ?? [], date: date, tint: palette.mic) {
+                        if recorder.phase == .ready {
+                            microphoneMenu
+                        } else {
+                            microphoneLabel
+                        }
+                    }
                     Divider()
-                    Meter(title: "Systemlyd", icon: "speaker.wave.2.fill", samples: recorder.meters[.system] ?? [], date: date, tint: palette.system)
+                    Meter(samples: recorder.meters[.system] ?? [], date: date, tint: palette.system) {
+                        Label("Systemlyd", systemImage: "speaker.wave.2.fill")
+                    }
                 }
             }
         }.padding(22).recorderCard(palette, monitor: true)
+    }
+
+    private var microphoneLabel: some View {
+        Label(microphones.name(for: microphoneUID), systemImage: "mic.fill")
+            .labelStyle(.titleAndIcon)
+            .lineLimit(1)
+    }
+
+    private var microphoneMenu: some View {
+        Menu {
+            Picker("Mikrofon", selection: $microphoneUID) {
+                Text("Systemets standardmikrofon").tag("")
+                ForEach(microphones.devices) { device in Text(device.name).tag(device.id) }
+                if !microphoneUID.isEmpty && !microphones.devices.contains(where: { $0.id == microphoneUID }) {
+                    Text("Valgt mikrofon er frakoblet").tag(microphoneUID)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            microphoneLabel
+        }
+        .menuStyle(.borderlessButton)
+        .help("Vælg mikrofon til optagelsen")
     }
 
     private var controls: some View {
@@ -449,7 +483,8 @@ struct RecorderView: View {
                     .controlSize(.large).recorderButtonShape()
             }
             Button {
-                if recorder.phase == .ready { recorder.start() } else { recorder.stop() }
+                if recorder.phase == .ready { recorder.start(microphoneUID: microphoneUID.isEmpty ? nil : microphoneUID) }
+                else { recorder.stop() }
             } label: {
                 Label(recorder.phase == .checking ? "Annuller" : capturing ? "Stop optagelse" : "Start optagelse",
                       systemImage: recorder.phase == .checking ? "xmark" : capturing ? "stop.fill" : "record.circle")

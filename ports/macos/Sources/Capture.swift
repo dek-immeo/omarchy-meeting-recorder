@@ -31,11 +31,21 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         return display
     }
 
-    func start(display: SCDisplay) async throws {
+    func start(display: SCDisplay, microphoneUID: String?) async throws {
         let mic = engine.inputNode
+        if let microphoneUID {
+            guard let device = Microphone.available().first(where: { $0.id == microphoneUID }) else {
+                throw RecorderError("Den valgte mikrofon er frakoblet. Tilslut den igen, eller vælg en anden mikrofon.")
+            }
+            do {
+                try mic.auAudioUnit.setDeviceID(device.deviceID)
+            } catch {
+                throw RecorderError("Kunne ikke åbne mikrofonen “\(device.name)”. Vælg en anden mikrofon, og prøv igen.")
+            }
+        }
         let format = mic.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0, format.commonFormat == .pcmFormatFloat32 else {
-            throw RecorderError("Vælg en tilgængelig mikrofon i Mac’ens lydindstillinger.")
+            throw RecorderError("Vælg en tilgængelig mikrofon, og prøv igen.")
         }
         let config = SCStreamConfiguration()
         config.capturesAudio = true
